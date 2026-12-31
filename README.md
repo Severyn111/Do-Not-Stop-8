@@ -10,7 +10,14 @@ Serve this directory from `localhost` or an HTTPS host (camera and location perm
 python3 -m http.server 8000
 ```
 
-In Setup, paste a Google AI Studio API key. The app keeps the key only in page memory, sends it directly to Google, and discovers a stable Gemini Flash model available to that key. Restrict the key in Google AI Studio; a browser app cannot keep a client-side key secret.
+In Setup:
+
+1. Create a Google AI Studio API key with access to the Gemini API and paste it into the key field.
+2. Tap **Check Camera & Gemini** and allow camera access in your browser. The page must be open on HTTPS or `localhost`.
+3. The check tests the camera and key, then loads the Gemini Flash models available to that key. Leave the model on auto-detect or select one from the list.
+4. Start only when you are actually outside and the location is safe.
+
+The app requires a successful Gemini outdoor check before a run. If it fails, Setup shows the reason: allow Camera in the browser's site settings, use a valid key with Gemini API access, check your connection/quota, and run the test again. The key stays only in page memory and is sent directly to Google; restrict it in Google AI Studio because a browser app cannot keep a client-side key secret. The camera image is sent to Google for classification.
 
 ## Safety and data limits
 
