@@ -247,12 +247,18 @@
   </div>
 
   <div class="card">
+    <div class="label">Starting Location</div>
+    <button id="use-map-center-btn" class="btn btn-secondary" style="width:100%; padding:10px;">Use Map Center as Starting Point</button>
+    <div class="hint">Pan and zoom the map to the desired location, then use this when GPS is unavailable or inaccurate.</div>
+  </div>
+
+  <div class="card">
     <div class="label">Arena Boundary Mode</div>
     <div class="seg-group">
       <div class="seg-btn active" data-arena="circle">1. Circle Around You</div>
       <div class="seg-btn" data-arena="polygon">2. Draw Custom Shape</div>
     </div>
-    <div class="hint" id="arena-hint">Creates a circular play zone centered on your live GPS position.</div>
+    <div class="hint" id="arena-hint">Creates a circular play zone centered on your live or manually selected location.</div>
   </div>
 
   <div class="card">
@@ -266,7 +272,7 @@
 
   <div class="card">
     <div class="label">Play safely</div>
-    <div class="hint">Walking game only: never run, enter roads, private property, schools, or unsafe places. Gameplay checks run with GPS accuracy up to 100 m, but distances and win/caught results may be wrong when accuracy is poor. OpenStreetMap coverage and GPS/AI readings can be wrong. Check every location yourself and stop immediately if anything feels unsafe.</div>
+    <div class="hint">Walking game only: never run, enter roads, private property, schools, or unsafe places. Gameplay can use approximate or manually selected locations, so distances and win/caught results may be wrong. OpenStreetMap coverage and GPS/AI readings can be wrong. Check every location yourself and stop immediately if anything feels unsafe.</div>
   </div>
 
   <button id="prepare-run-btn" class="btn btn-primary" style="padding:16px; font-size:16px;">Generate &amp; Start Run</button>
@@ -286,8 +292,6 @@
     document.getElementById('quick-start-btn').disabled = true;
     return;
   }
-
-  const MAX_PLAYABLE_GPS_ACCURACY = 100;
 
   const state = {
     apiKey: '',
@@ -336,6 +340,7 @@
     openSetupBtn: document.getElementById('open-setup-btn'),
     closeSetupBtn: document.getElementById('close-setup-btn'),
     quickStartBtn: document.getElementById('quick-start-btn'),
+    useMapCenterBtn: document.getElementById('use-map-center-btn'),
     stopRunBtn: document.getElementById('stop-run-btn'),
     recenterBtn: document.getElementById('recenter-btn'),
     winBtn: document.getElementById('win-btn'),
@@ -572,7 +577,7 @@
 
   function updateProximityCallout(dist, force = false) {
     if (!hasReliableGPS()) {
-      el.callout.textContent = "GPS WEAK - MONSTER PAUSED";
+      el.callout.textContent = "LOCATION UNAVAILABLE - MONSTER PAUSED";
       el.callout.className = "paused";
       return;
     }
@@ -610,11 +615,11 @@
   }
 
   function hasReliableGPS() {
-    return state.gpsReliable && Date.now() - state.lastGPSFixAt <= 15000;
+    return !!state.playerPos;
   }
 
   function hasRecentGPSFix() {
-    return !!state.playerPos && Date.now() - state.lastGPSFixAt <= 60000;
+    return !!state.playerPos;
   }
 
   // GPS Tracking
@@ -627,10 +632,10 @@
       pos => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
-        const accuracy = pos.coords.accuracy;
+        const rawAccuracy = pos.coords.accuracy;
+        const accuracy = Number.isFinite(rawAccuracy) && rawAccuracy >= 0 ? rawAccuracy : null;
         if (!Number.isFinite(lat) || lat < -90 || lat > 90 ||
-            !Number.isFinite(lng) || lng < -180 || lng > 180 ||
-            !Number.isFinite(accuracy) || accuracy < 0) {
+            !Number.isFinite(lng) || lng < -180 || lng > 180) {
           state.gpsReliable = false;
           el.gpsBadge.textContent = "GPS INVALID";
           el.gpsBadge.className = "badge badge-out";
@@ -641,8 +646,8 @@
         const previousAccuracy = state.gpsAccuracy;
         state.gpsAccuracy = accuracy;
         state.lastGPSFixAt = Date.now();
-        const gpsPrecise = accuracy <= 25;
-        state.gpsReliable = accuracy <= MAX_PLAYABLE_GPS_ACCURACY;
+        const gpsPrecise = accuracy !== null && accuracy <= 25;
+        state.gpsReliable = true;
 
         // Avoid letting low-confidence GPS jitter override the compass heading.
         if (state.playerPos && gpsPrecise && previousAccuracy <= 25 &&
@@ -653,9 +658,9 @@
         state.playerPos = newPos;
         el.gpsBadge.textContent = gpsPrecise
           ? `GPS ±${Math.round(accuracy)}m`
-          : state.gpsReliable
+          : accuracy !== null
             ? `GPS APPROX ±${Math.round(accuracy)}m`
-            : `GPS WEAK ±${Math.round(accuracy)}m`;
+            : "GPS APPROX";
         el.gpsBadge.className = gpsPrecise
           ? "badge badge-ok"
           : state.gpsReliable
@@ -1183,7 +1188,7 @@
     el.quickStartBtn.disabled = true;
     el.callout.className = "safe";
     try {
-      if (!hasRecentGPSFix()) throw new Error("Waiting for a recent GPS location fix. GPS accuracy does not need to be perfect to start.");
+      if (!hasRecentGPSFix()) throw new Error("Select a starting location: pan the map and tap Use Map Center as Starting Point.");
       if (!state.apiKey) throw new Error("Paste your Google AI Studio API key in Setup to enable the safety check.");
       if (!state.cameraReady) await initCamera();
       if (!state.cameraReady) throw new Error("Allow camera access before starting.");
@@ -1203,7 +1208,7 @@
       if (state.arenaMode === 'polygon') {
         const polyPts = await runInteractiveMapStep("Draw a safe play area around you (3+ corners), then Confirm", 3, 20);
         if (polyPts.some(point => haversine(state.playerPos, point) > state.radius) || !pointInPolygon(state.playerPos, polyPts)) {
-          throw new Error("Draw the arena around your GPS location, with every corner inside the selected radius.");
+          throw new Error("Draw the arena around your starting location, with every corner inside the selected radius.");
         }
         state.arenaPolygon = polyPts;
       } else {
@@ -1288,7 +1293,7 @@
       btn.classList.add('active');
       state.arenaMode = btn.dataset.arena;
       el.arenaHint.textContent = state.arenaMode === 'circle'
-        ? "Creates a circular play zone centered on your live GPS position."
+        ? "Creates a circular play zone centered on your live or manually selected location."
         : "Lets you tap vertices directly on the map to draw a custom square or polygon play area.";
     });
   });
@@ -1315,6 +1320,29 @@
   });
   el.prepareBtn.addEventListener('click', startRunFlow);
   el.quickStartBtn.addEventListener('click', startRunFlow);
+  el.useMapCenterBtn.addEventListener('click', () => {
+    const center = map.getCenter();
+    if (!Number.isFinite(center.lat) || !Number.isFinite(center.lng) ||
+        (Math.abs(center.lat) < 0.000001 && Math.abs(center.lng) < 0.000001)) {
+      el.callout.className = "paused";
+      el.callout.textContent = "Pan the map away from 0,0 before selecting";
+      return;
+    }
+    state.playerPos = [center.lat, center.lng];
+    state.gpsReliable = true;
+    state.gpsAccuracy = null;
+    state.lastGPSFixAt = Date.now();
+    el.gpsBadge.textContent = "MANUAL LOCATION";
+    el.gpsBadge.className = "badge badge-in";
+    if (!layers.playerMarker) {
+      layers.playerMarker = L.marker(state.playerPos, { icon: createPlayerArrowIcon(), zIndexOffset: 900 }).addTo(map);
+    } else {
+      layers.playerMarker.setLatLng(state.playerPos);
+    }
+    if (state.arenaMode === 'circle' && layers.arena) layers.arena.setLatLng(state.playerPos);
+    el.callout.className = "safe";
+    el.callout.textContent = "Manual starting location selected";
+  });
 
   el.stopRunBtn.addEventListener('click', () => {
     state.running = false;
