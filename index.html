@@ -223,15 +223,18 @@
   </div>
 
   <div class="card">
-    <div class="label">Google AI Studio API Key (Indoor Detection)</div>
+    <div class="label">Google AI Studio API Key (Gemini Outdoor Check)</div>
     <input type="password" id="api-key-input" placeholder="Paste AIzaSy... key here">
-    <div class="row-between">
+    <div class="hint">Need a key? Create one in <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#93c5fd;">Google AI Studio</a> and keep it private.</div>
+    <div class="row-between" style="align-items:flex-start; flex-direction:column; gap:6px;">
       <span class="label" style="font-size:11px;">Gemini Model</span>
-      <select id="model-select" style="width:auto; padding:6px 10px; font-size:12px;">
-        <option value="">Auto-detect current Flash model</option>
+      <select id="model-select" style="width:100%; padding:6px 10px; font-size:12px;">
+        <option value="">Auto-detect recommended Gemini Flash model</option>
       </select>
     </div>
-    <div class="hint">Scans a camera still every 5 seconds and sends it to Google for indoor/outdoor classification. The key stays in this tab only. A scan is only a guess; never rely on it for safety.</div>
+    <div class="hint">This app uses Google Gemini. Auto-detect picks a usable Flash model; run the check below to load available models, then you can choose one. The key stays in this tab only. Camera scans are guesses, not a safety system.</div>
+    <button id="test-connection-btn" class="btn btn-secondary" style="padding:12px;">Check Camera &amp; Gemini</button>
+    <div id="connection-status" class="hint" role="status" aria-live="polite">To start: add a Google AI Studio key, allow camera access, and run this check.</div>
   </div>
 
   <div class="card">
@@ -331,6 +334,8 @@
     setupModal: document.getElementById('setup-modal'),
     apiKey: document.getElementById('api-key-input'),
     modelSelect: document.getElementById('model-select'),
+    testConnectionBtn: document.getElementById('test-connection-btn'),
+    connectionStatus: document.getElementById('connection-status'),
     radiusInput: document.getElementById('radius-input'),
     speedInput: document.getElementById('speed-input'),
     speedVal: document.getElementById('speed-val'),
@@ -689,31 +694,54 @@
 
   // Camera Initialization
   async function initCamera() {
+    if (state.cameraReady && el.camVideo.srcObject) return;
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       el.camStatus.textContent = "CAM UNSUPP";
-      return;
+      throw new Error("Camera access is unavailable in this browser context. Open the app on HTTPS or localhost, then try again.");
     }
     const constraintsList = [
       { video: { facingMode: { ideal: "environment" } }, audio: false },
       { video: true, audio: false }
     ];
+    let cameraError;
     for (const constraints of constraintsList) {
       try {
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         el.camVideo.srcObject = stream;
         await el.camVideo.play();
+        for (let attempt = 0; attempt < 50 && el.camVideo.videoWidth === 0; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 100));
+        }
+        if (el.camVideo.videoWidth === 0) throw new Error("Camera opened but did not provide a video frame. Close other camera apps and try again.");
         state.cameraReady = true;
         el.camStatus.textContent = state.apiKey ? "AI READY" : "PASTE KEY";
         el.camStatus.style.background = "rgba(22, 163, 74, 0.85)";
         return;
       } catch (e) {
-        el.camStatus.textContent = e.name === "NotAllowedError" ? "CAM BLOCKED" : "CAM ERROR";
+        cameraError = e;
+        const stream = el.camVideo.srcObject;
+        if (stream) stream.getTracks().forEach(track => track.stop());
+        el.camVideo.srcObject = null;
       }
     }
+    el.camStatus.textContent = cameraError?.name === "NotAllowedError" ? "CAM BLOCKED" : "CAM ERROR";
+    const cameraMessage = cameraError?.name === "NotAllowedError" || cameraError?.name === "SecurityError"
+      ? "Camera permission is blocked. Allow Camera for this site in your browser's site settings, then reload and try again."
+      : cameraError?.name === "NotFoundError"
+        ? "No camera was found. Connect or enable a camera, then try again."
+        : cameraError?.message || "Camera could not be started.";
+    throw new Error(cameraMessage);
   }
 
-  el.cameraBox.addEventListener('click', () => {
-    if (!state.cameraReady) initCamera();
+  el.cameraBox.addEventListener('click', async () => {
+    if (!state.cameraReady) {
+      try {
+        await initCamera();
+      } catch (error) {
+        el.callout.className = "paused";
+        el.callout.textContent = error.message || "Camera could not be started.";
+      }
+    }
   });
 
   // Only AI scanner updates indoors/outdoors state (manual badge click removed as requested)
@@ -741,6 +769,7 @@
       if (!state.apiKey && state.cameraReady) {
         state.isIndoors = null;
         state.lastIndoorCheck = 0;
+        state.lastScanError = "Add a Google AI Studio API key.";
         el.camStatus.textContent = "NO API KEY";
       }
       return;
@@ -779,7 +808,7 @@
           generationConfig: { temperature: 0.1, maxOutputTokens: 10 }
         })
       });
-      if (!res.ok) throw new Error(`Gemini request failed (${res.status})`);
+      if (!res.ok) throw new Error(await formatGeminiError(res));
       const data = await res.json();
       const reply = (data?.candidates?.[0]?.content?.parts?.[0]?.text || "").trim().toUpperCase();
       if (/^INDOORS\b/.test(reply)) {
@@ -794,7 +823,9 @@
     } catch (err) {
       state.isIndoors = null;
       state.lastIndoorCheck = 0;
-      state.lastScanError = err.message || "Gemini indoor check failed";
+      state.lastScanError = err.message === "Failed to fetch"
+        ? "Could not reach Google Gemini. Check your internet connection and browser network restrictions."
+        : err.message || "Gemini indoor check failed";
       el.camStatus.textContent = "API ERR";
     } finally {
       state.scanInFlight = false;
@@ -803,7 +834,7 @@
 
   async function chooseCurrentFlashModel(apiKey) {
     const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
-    if (!response.ok) throw new Error(`Could not list Gemini models (${response.status})`);
+    if (!response.ok) throw new Error(await formatGeminiError(response));
     const data = await response.json();
     const available = (data.models || [])
       .filter(model => (model.supportedGenerationMethods || []).includes("generateContent"))
@@ -815,10 +846,71 @@
       const [aMajor, aMinor] = version(a), [bMajor, bMinor] = version(b);
       return (bMajor - aMajor) || ((bMinor || 0) - (aMinor || 0)) || a.localeCompare(b);
     });
-    state.model = available[0];
-    el.modelSelect.replaceChildren(new Option(state.model, state.model));
+    const selectedModel = available.includes(el.modelSelect.value) ? el.modelSelect.value : available[0];
+    el.modelSelect.replaceChildren(
+      new Option("Auto-detect recommended Gemini Flash model", ""),
+      ...available.map(name => new Option(name, name))
+    );
+    el.modelSelect.value = selectedModel;
+    state.model = selectedModel;
     return state.model;
   }
+
+  async function formatGeminiError(response) {
+    const body = await response.text();
+    let detail = body;
+    try {
+      detail = JSON.parse(body)?.error?.message || body;
+    } catch (error) {
+      detail = body;
+    }
+    const message = detail.trim().slice(0, 240);
+    if (response.status === 400 || response.status === 401 || response.status === 403) {
+      return `Google rejected the key or request (${response.status}). Check that the key is valid and the Gemini API is enabled for it.${message ? ` Details: ${message}` : ""}`;
+    }
+    if (response.status === 429) {
+      return `Gemini rate limit or quota reached (429). Wait a little and try again.${message ? ` Details: ${message}` : ""}`;
+    }
+    return `Gemini request failed (${response.status}). Check your connection and API key.${message ? ` Details: ${message}` : ""}`;
+  }
+
+  async function testCameraAndGemini() {
+    if (state.starting || state.running) return;
+    state.apiKey = el.apiKey.value.trim();
+    state.model = el.modelSelect.value;
+    el.testConnectionBtn.disabled = true;
+    el.connectionStatus.textContent = "Checking camera permission...";
+    try {
+      if (!state.apiKey) throw new Error("Paste a Google AI Studio API key first. The key must have access to the Gemini API.");
+      await initCamera();
+      el.connectionStatus.textContent = "Camera is ready. Checking your key and Gemini model...";
+      await scanCameraWithGemini();
+      if (state.lastScanError) throw new Error(state.lastScanError);
+      if (state.isIndoors === true) {
+        el.connectionStatus.textContent = "Gemini responded: it sees an indoor location. Start only when you are actually outside in a safe place.";
+      } else if (state.isIndoors === false && performance.now() - state.lastIndoorCheck <= 12000) {
+        el.connectionStatus.textContent = `Check passed: Gemini (${state.model}) responded and the camera works. Start only from a safe outdoor location.`;
+      } else {
+        throw new Error("Gemini did not return a clear indoor/outdoor result. Make sure the camera view is clear and try again.");
+      }
+    } catch (error) {
+      el.connectionStatus.textContent = error.message || "The camera and Gemini check did not complete.";
+    } finally {
+      stopCamera();
+      el.testConnectionBtn.disabled = false;
+    }
+  }
+
+  el.apiKey.addEventListener('input', () => {
+    state.apiKey = '';
+    state.model = '';
+    el.modelSelect.replaceChildren(new Option("Auto-detect recommended Gemini Flash model", ""));
+    el.connectionStatus.textContent = "Key changed. Run Check Camera & Gemini to validate it and load available models.";
+  });
+  el.modelSelect.addEventListener('change', () => {
+    state.model = el.modelSelect.value;
+  });
+  el.testConnectionBtn.addEventListener('click', testCameraAndGemini);
 
   setInterval(() => {
     if (!state.apiKey || !state.cameraReady) return;
@@ -1194,9 +1286,9 @@
       if (!state.cameraReady) throw new Error("Allow camera access before starting.");
       await scanCameraWithGemini();
       if (state.isIndoors !== false || performance.now() - state.lastIndoorCheck > 12000) {
-        throw new Error(state.lastScanError
-          ? `Indoor check failed: ${state.lastScanError}`
-          : "A clear outdoor camera check is required to start. Check the camera and API key, then try again.");
+        if (state.lastScanError) throw new Error(`Gemini outdoor check failed: ${state.lastScanError}`);
+        if (state.isIndoors === true) throw new Error("Gemini sees an indoor location. Start only when you are outside in a safe place, then try again.");
+        throw new Error("Gemini did not confirm outdoors. Check that the camera view is clear, then try again.");
       }
 
       el.setupModal.classList.add('hidden');
